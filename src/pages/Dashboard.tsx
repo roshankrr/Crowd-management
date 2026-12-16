@@ -389,9 +389,9 @@ export function Dashboard(): JSX.Element {
 
   const demographics = demographicsState.data;
   const totalCrowd = demographics
-    ? (
-        demographics.total ?? demographics.totalMale + demographics.totalFemale
-      ).toFixed()
+    ? Math.round(
+        demographics.total ?? demographics.totalMale + demographics.totalFemale,
+      )
     : 0;
   const breakdownSum = demographics
     ? demographics.totalMale + demographics.totalFemale
