@@ -112,22 +112,33 @@ export function getTodayRange(timezone: string): UtcRange {
 
 /**
  * Only derived value on the Overview page: compares current window
- * against yesterday's identical window.
+ * against yesterday's identical window. Returns null when yesterday's
+ * value is missing or zero so no fake comparison is shown.
  */
-export function formatDelta(current: number, previous: number): DeltaResult {
-  if (previous === 0) {
-    if (current === 0) {
-      return { direction: 'flat', label: '0% Same as yesterday' };
-    }
-    return { direction: 'up', label: '100% More than yesterday' };
+export function formatDelta(
+  current: number | null | undefined,
+  previous: number | null | undefined,
+): DeltaResult | null {
+  if (
+    current === null ||
+    current === undefined ||
+    !Number.isFinite(current) ||
+    previous === null ||
+    previous === undefined ||
+    !Number.isFinite(previous) ||
+    previous <= 0
+  ) {
+    return null;
   }
 
-  const pct = Math.round(Math.abs(((current - previous) / previous) * 100));
-  if (current > previous) {
-    return { direction: 'up', label: `${pct}% More than yesterday` };
+  const rawPct = ((current - previous) / previous) * 100;
+  const pct = Math.round(Math.abs(rawPct));
+
+  if (rawPct > 0) {
+    return { direction: 'up', label: `+${pct}% vs yesterday` };
   }
-  if (current < previous) {
-    return { direction: 'down', label: `${pct}% Less than yesterday` };
+  if (rawPct < 0) {
+    return { direction: 'down', label: `-${pct}% vs yesterday` };
   }
-  return { direction: 'flat', label: '0% Same as yesterday' };
+  return { direction: 'flat', label: '0% vs yesterday' };
 }

@@ -56,6 +56,7 @@ export interface DemographicsResponse {
   buckets: DemographicBucket[];
   totalMale: number;
   totalFemale: number;
+  total?: number;
 }
 
 export interface EntryExitRequest {

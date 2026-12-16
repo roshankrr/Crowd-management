@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { useAlertQueue } from '../hooks/useAlertQueue';
 import { useAuth } from '../hooks/useAuth';
 import { useSocket } from '../hooks/useSocket';
 import type { Site } from '../types/api';
@@ -19,11 +20,13 @@ export function AppShell({
 }: AppShellProps): JSX.Element {
   const { logout } = useAuth();
   const { isConnected, isReconnecting } = useSocket();
+  const { feedItems, clearFeed } = useAlertQueue();
   const location = useLocation();
   const navigate = useNavigate();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [siteDropdownOpen, setSiteDropdownOpen] = useState<boolean>(false);
+  const [feedOpen, setFeedOpen] = useState<boolean>(false);
 
   const handleLogout = (): void => {
     logout();
@@ -219,19 +222,25 @@ export function AppShell({
                 </div>
               ) : null}
             </div>
+
+            <span
+              role="status"
+              className="hidden items-center gap-1.5 text-xs text-slate-500 sm:flex"
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  isConnected
+                    ? 'bg-emerald-500'
+                    : isReconnecting
+                      ? 'animate-pulse bg-amber-500'
+                      : 'bg-slate-300'
+                }`}
+              />
+              <span>{isConnected ? 'Connected' : isReconnecting ? 'Reconnecting' : 'Offline'}</span>
+            </span>
           </div>
 
           <div className="flex items-center gap-3 sm:gap-4">
-            {!isConnected && isReconnecting ? (
-              <span
-                role="status"
-                className="hidden items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-800 sm:flex"
-              >
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500" />
-                Live updates paused, reconnecting
-              </span>
-            ) : null}
-
             <div className="hidden items-center gap-1 rounded-full border border-slate-200 bg-slate-50 p-0.5 sm:flex">
               <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#2a9d8f] text-[11px] font-semibold text-white">
                 En
@@ -250,17 +259,77 @@ export function AppShell({
               </svg>
             </button>
 
-            <button
-              type="button"
-              aria-label="Notifications"
-              className="relative rounded-full p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-700"
-            >
-              <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8">
-                <path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9Z" strokeLinejoin="round" />
-                <path d="M13.73 21a2 2 0 0 1-3.46 0" strokeLinecap="round" />
-              </svg>
-              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-red-500" />
-            </button>
+            <div className="relative">
+              <button
+                type="button"
+                aria-label="Notifications"
+                aria-expanded={feedOpen}
+                onClick={() => setFeedOpen((prev) => !prev)}
+                className="relative rounded-full p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8">
+                  <path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9Z" strokeLinejoin="round" />
+                  <path d="M13.73 21a2 2 0 0 1-3.46 0" strokeLinecap="round" />
+                </svg>
+                {feedItems.length > 0 ? (
+                  <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-red-500" />
+                ) : null}
+              </button>
+
+              {feedOpen ? (
+                <div className="absolute right-0 z-40 mt-2 w-80 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
+                  <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2.5">
+                    <span className="text-xs font-semibold text-slate-800">
+                      Alert Feed ({feedItems.length})
+                    </span>
+                    {feedItems.length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={clearFeed}
+                        className="text-[11px] font-medium text-[#009688] hover:underline"
+                      >
+                        Clear
+                      </button>
+                    ) : null}
+                  </div>
+                  <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto">
+                    {feedItems.length === 0 ? (
+                      <p className="px-4 py-6 text-center text-xs text-slate-500">
+                        No alerts for this site yet.
+                      </p>
+                    ) : (
+                      feedItems.map((item) => (
+                        <div key={item.id} className="flex items-center justify-between px-4 py-2.5 text-xs">
+                          <div className="min-w-0 pr-2">
+                            <p className="font-medium text-slate-800">
+                              {item.actionLabel} · <span className="truncate">{item.zoneLabel}</span>
+                            </p>
+                            <p className="text-[11px] text-slate-500">
+                              {new Date(item.timestamp).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                                second: '2-digit',
+                              })}
+                            </p>
+                          </div>
+                          <span
+                            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                              item.severity.toLowerCase() === 'high'
+                                ? 'bg-red-100 text-red-700'
+                                : item.severity.toLowerCase() === 'medium'
+                                  ? 'bg-amber-100 text-amber-700'
+                                  : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {item.severity}
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              ) : null}
+            </div>
 
             <div
               className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-200 text-xs font-semibold text-slate-700"

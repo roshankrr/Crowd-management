@@ -11,15 +11,9 @@ import {
 } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import { config } from '../config';
+import { SOCKET_EVENTS } from '../constants/socketEvents';
 import type { AlertEvent, LiveOccupancyEvent } from '../types/api';
 import { useAuth } from './useAuth';
-
-// Both event names must be confirmed against the server before submission.
-export const SOCKET_EVENTS = {
-  EVENT_ALERT: 'alert',
-  EVENT_LIVE_OCCUPANCY: 'live occupancy',
-  EVENT_LIVE_OCCUPANCY_CAMEL: 'liveOccupancy',
-} as const;
 
 type AlertListener = (event: AlertEvent) => void;
 type LiveOccupancyListener = (event: LiveOccupancyEvent) => void;
@@ -33,6 +27,124 @@ export interface SocketContextValue {
 }
 
 const SocketContext = createContext<SocketContextValue | null>(null);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function normalizeAlertEvent(payload: unknown): AlertEvent | null {
+  if (!isRecord(payload)) {
+    return null;
+  }
+
+  const siteId =
+    typeof payload.siteId === 'string'
+      ? payload.siteId
+      : typeof payload.site_id === 'string'
+        ? payload.site_id
+        : '';
+
+  const zoneId =
+    typeof payload.zoneId === 'string'
+      ? payload.zoneId
+      : typeof payload.zone_id === 'string'
+        ? payload.zone_id
+        : '';
+
+  if (!siteId || !zoneId) {
+    return null;
+  }
+
+  const rawAction = payload.actionType ?? payload.action ?? payload.type;
+  const actionType: 'entry' | 'exit' = rawAction === 'exit' ? 'exit' : 'entry';
+
+  const zoneName =
+    typeof payload.zoneName === 'string'
+      ? payload.zoneName
+      : typeof payload.zone_name === 'string'
+        ? payload.zone_name
+        : undefined;
+
+  const severity = typeof payload.severity === 'string' ? payload.severity : 'low';
+
+  return {
+    actionType,
+    zoneId,
+    zoneName,
+    siteId,
+    severity,
+  };
+}
+
+function readFiniteNumber(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) {
+      return parsed;
+    }
+  }
+  return null;
+}
+
+function normalizeLiveOccupancyEvent(payload: unknown): LiveOccupancyEvent | null {
+  if (!isRecord(payload)) {
+    return null;
+  }
+
+  const source = isRecord(payload.data) && payload.occupancy === undefined ? payload.data : payload;
+
+  const siteId =
+    typeof source.siteId === 'string'
+      ? source.siteId
+      : typeof source.site_id === 'string'
+        ? source.site_id
+        : typeof source.site === 'string'
+          ? source.site
+          : '';
+
+  const rawOccupancy = readFiniteNumber(
+    source.occupancy ??
+      source.liveOccupancy ??
+      source.siteOccupancy ??
+      source.totalOccupancy ??
+      source.currentOccupancy ??
+      source.count ??
+      source.value ??
+      source.total,
+  );
+
+  if (!siteId || rawOccupancy === null) {
+    return null;
+  }
+
+  const zoneId =
+    typeof source.zoneId === 'string'
+      ? source.zoneId
+      : typeof source.zone_id === 'string'
+        ? source.zone_id
+        : undefined;
+
+  const floorId =
+    typeof source.floorId === 'string'
+      ? source.floorId
+      : typeof source.floor_id === 'string'
+        ? source.floor_id
+        : undefined;
+
+  const timestamp =
+    readFiniteNumber(source.timestamp ?? source.utc) ?? undefined;
+
+  return {
+    siteId,
+    zoneId,
+    floorId,
+    occupancy: rawOccupancy,
+    timestamp,
+  };
+}
 
 export interface SocketProviderProps {
   children: ReactNode;
@@ -125,12 +237,20 @@ export function SocketProvider({ children }: SocketProviderProps): JSX.Element {
       setIsReconnecting(true);
     };
 
-    const handleAlert = (payload: AlertEvent): void => {
-      alertListenersRef.current.forEach((listener) => listener(payload));
+    const handleAlert = (payload: unknown): void => {
+      const normalized = normalizeAlertEvent(payload);
+      if (!normalized) {
+        return;
+      }
+      alertListenersRef.current.forEach((listener) => listener(normalized));
     };
 
-    const handleLiveOccupancy = (payload: LiveOccupancyEvent): void => {
-      occupancyListenersRef.current.forEach((listener) => listener(payload));
+    const handleLiveOccupancy = (payload: unknown): void => {
+      const normalized = normalizeLiveOccupancyEvent(payload);
+      if (!normalized) {
+        return;
+      }
+      occupancyListenersRef.current.forEach((listener) => listener(normalized));
     };
 
     socket.on('connect', handleConnect);
@@ -139,6 +259,8 @@ export function SocketProvider({ children }: SocketProviderProps): JSX.Element {
     socket.on(SOCKET_EVENTS.EVENT_ALERT, handleAlert);
     socket.on(SOCKET_EVENTS.EVENT_LIVE_OCCUPANCY, handleLiveOccupancy);
     socket.on(SOCKET_EVENTS.EVENT_LIVE_OCCUPANCY_CAMEL, handleLiveOccupancy);
+    socket.on(SOCKET_EVENTS.EVENT_LIVE_OCCUPANCY_SNAKE, handleLiveOccupancy);
+    socket.on(SOCKET_EVENTS.EVENT_OCCUPANCY, handleLiveOccupancy);
 
     return () => {
       socket.off('connect', handleConnect);
@@ -147,6 +269,8 @@ export function SocketProvider({ children }: SocketProviderProps): JSX.Element {
       socket.off(SOCKET_EVENTS.EVENT_ALERT, handleAlert);
       socket.off(SOCKET_EVENTS.EVENT_LIVE_OCCUPANCY, handleLiveOccupancy);
       socket.off(SOCKET_EVENTS.EVENT_LIVE_OCCUPANCY_CAMEL, handleLiveOccupancy);
+      socket.off(SOCKET_EVENTS.EVENT_LIVE_OCCUPANCY_SNAKE, handleLiveOccupancy);
+      socket.off(SOCKET_EVENTS.EVENT_OCCUPANCY, handleLiveOccupancy);
       socket.disconnect();
       hasConnectedOnceRef.current = false;
       setIsConnected(false);

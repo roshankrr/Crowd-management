@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { isAxiosError } from 'axios';
-import { fetchEntryExit, fetchSites } from '../api/analytics';
+import { fetchEntryExit } from '../api/analytics';
 import { AppShell } from '../components/AppShell';
 import { DataTable, type DataTableColumn } from '../components/DataTable';
+import { useSite } from '../hooks/useSite';
 import type { EntryExitRecord, PaginatedEntries, Site } from '../types/api';
 import { formatDwellDuration, formatLocalTime, getTodayRange } from '../utils/format';
 
@@ -38,8 +39,7 @@ function buildPaginationItems(currentPage: number, totalPages: number): PageItem
 }
 
 export function Entries(): JSX.Element {
-  const [sites, setSites] = useState<Site[]>([]);
-  const [selectedSite, setSelectedSite] = useState<Site | null>(null);
+  const { sites, selectedSite, setSelectedSite, sitesError } = useSite();
   const [pageNumber, setPageNumber] = useState<number>(1);
   const [refreshTick, setRefreshTick] = useState<number>(0);
 
@@ -82,36 +82,11 @@ export function Entries(): JSX.Element {
   );
 
   useEffect(() => {
-    let active = true;
-    void fetchSites()
-      .then((loadedSites) => {
-        if (!active) {
-          return;
-        }
-        setSites(loadedSites);
-        if (loadedSites.length > 0) {
-          setSelectedSite((prev) => prev ?? loadedSites[0]);
-        } else {
-          setError('No sites available');
-          setIsLoading(false);
-        }
-      })
-      .catch((err: unknown) => {
-        if (!active) {
-          return;
-        }
-        const message =
-          err instanceof Error && err.message.trim().length > 0
-            ? err.message
-            : 'Failed to load sites';
-        setError(message);
-        setIsLoading(false);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, []);
+    if (sitesError) {
+      setError(sitesError);
+      setIsLoading(false);
+    }
+  }, [sitesError]);
 
   useEffect(() => {
     if (!selectedSite) {

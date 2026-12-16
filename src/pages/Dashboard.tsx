@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Area,
   AreaChart,
@@ -17,7 +17,6 @@ import {
   fetchDwell,
   fetchFootfall,
   fetchOccupancy,
-  fetchSites,
 } from '../api/analytics';
 import {
   formatCount,
@@ -30,6 +29,7 @@ import {
 import { AppShell } from '../components/AppShell';
 import { ChartCard } from '../components/ChartCard';
 import { MetricCard } from '../components/MetricCard';
+import { useSite } from '../hooks/useSite';
 import { useSocket } from '../hooks/useSocket';
 import type {
   DemographicsResponse,
@@ -70,10 +70,11 @@ function getErrorMessage(reason: unknown): string {
 }
 
 export function Dashboard(): JSX.Element {
-  const [sites, setSites] = useState<Site[]>([]);
-  const [selectedSite, setSelectedSite] = useState<Site | null>(null);
+  const { sites, selectedSite, setSelectedSite, sitesError } = useSite();
   const [livePulse, setLivePulse] = useState<boolean>(false);
   const { subscribeLiveOccupancy, reconnectCount } = useSocket();
+  const pendingOccupancyRef = useRef<LiveOccupancyEvent | null>(null);
+  const occupancyFlushTimerRef = useRef<number | null>(null);
 
   const [occupancyState, setOccupancyState] = useState<AsyncCardState<OccupancyPoint[]>>(
     createInitialState,
@@ -218,38 +219,14 @@ export function Dashboard(): JSX.Element {
   );
 
   useEffect(() => {
-    let active = true;
-    void fetchSites()
-      .then((loadedSites) => {
-        if (!active) {
-          return;
-        }
-        setSites(loadedSites);
-        if (loadedSites.length > 0) {
-          setSelectedSite((prev) => prev ?? loadedSites[0]);
-        } else {
-          const noSitesMsg = 'No sites available';
-          setOccupancyState({ data: null, delta: null, isLoading: false, error: noSitesMsg });
-          setFootfallState({ data: null, delta: null, isLoading: false, error: noSitesMsg });
-          setDwellState({ data: null, delta: null, isLoading: false, error: noSitesMsg });
-          setDemographicsState({ data: null, delta: null, isLoading: false, error: noSitesMsg });
-        }
-      })
-      .catch((err: unknown) => {
-        if (!active) {
-          return;
-        }
-        const msg = getErrorMessage(err);
-        setOccupancyState({ data: null, delta: null, isLoading: false, error: msg });
-        setFootfallState({ data: null, delta: null, isLoading: false, error: msg });
-        setDwellState({ data: null, delta: null, isLoading: false, error: msg });
-        setDemographicsState({ data: null, delta: null, isLoading: false, error: msg });
-      });
-
-    return () => {
-      active = false;
-    };
-  }, []);
+    if (!sitesError) {
+      return;
+    }
+    setOccupancyState({ data: null, delta: null, isLoading: false, error: sitesError });
+    setFootfallState({ data: null, delta: null, isLoading: false, error: sitesError });
+    setDwellState({ data: null, delta: null, isLoading: false, error: sitesError });
+    setDemographicsState({ data: null, delta: null, isLoading: false, error: sitesError });
+  }, [sitesError]);
 
   useEffect(() => {
     if (selectedSite) {
@@ -270,24 +247,30 @@ export function Dashboard(): JSX.Element {
 
     let pulseTimeout: number | undefined;
 
-    const unsubscribe = subscribeLiveOccupancy((event: LiveOccupancyEvent) => {
-      if (event.siteId !== selectedSite.id) {
+    const flushOccupancy = (): void => {
+      occupancyFlushTimerRef.current = null;
+      const latestEvent = pendingOccupancyRef.current;
+      if (!latestEvent) {
         return;
       }
+      pendingOccupancyRef.current = null;
 
-      const eventTs = event.timestamp ?? Date.now();
+      const eventTs = latestEvent.timestamp ?? Date.now();
       const hourLabel = formatHourLabel(eventTs, selectedSite.timezone);
 
       setOccupancyState((prev) => {
         const currentPoints = prev.data ?? [];
-        const existingIndex = currentPoints.findIndex((point) => point.time === hourLabel);
-
         const nextPoints =
-          existingIndex !== -1
-            ? currentPoints.map((point, idx) =>
-                idx === existingIndex ? { ...point, utc: eventTs, count: event.occupancy } : point,
-              )
-            : [...currentPoints, { utc: eventTs, time: hourLabel, count: event.occupancy }];
+          currentPoints.length > 0
+            ? [
+                ...currentPoints.slice(0, -1),
+                {
+                  ...currentPoints[currentPoints.length - 1],
+                  utc: eventTs,
+                  count: latestEvent.occupancy,
+                },
+              ]
+            : [{ utc: eventTs, time: hourLabel, count: latestEvent.occupancy }];
 
         return {
           ...prev,
@@ -304,10 +287,25 @@ export function Dashboard(): JSX.Element {
       pulseTimeout = window.setTimeout(() => {
         setLivePulse(false);
       }, 800);
+    };
+
+    const unsubscribe = subscribeLiveOccupancy((event: LiveOccupancyEvent) => {
+      if (event.siteId !== selectedSite.id) {
+        return;
+      }
+      pendingOccupancyRef.current = event;
+      if (occupancyFlushTimerRef.current === null) {
+        occupancyFlushTimerRef.current = window.setTimeout(flushOccupancy, 250);
+      }
     });
 
     return () => {
       unsubscribe();
+      pendingOccupancyRef.current = null;
+      if (occupancyFlushTimerRef.current !== null) {
+        window.clearTimeout(occupancyFlushTimerRef.current);
+        occupancyFlushTimerRef.current = null;
+      }
       if (pulseTimeout !== undefined) {
         window.clearTimeout(pulseTimeout);
       }
@@ -321,9 +319,15 @@ export function Dashboard(): JSX.Element {
     occupancyPoints.length > 0 ? occupancyPoints[occupancyPoints.length - 1].time : undefined;
 
   const demographics = demographicsState.data;
-  const totalCrowd = demographics ? demographics.totalMale + demographics.totalFemale : 0;
-  const malePct = totalCrowd > 0 && demographics ? Math.round((demographics.totalMale / totalCrowd) * 100) : 0;
-  const femalePct = totalCrowd > 0 ? 100 - malePct : 0;
+  const totalCrowd = demographics
+    ? (demographics.total ?? demographics.totalMale + demographics.totalFemale)
+    : 0;
+  const breakdownSum = demographics ? demographics.totalMale + demographics.totalFemale : 0;
+  const malePct =
+    breakdownSum > 0 && demographics
+      ? Math.round((demographics.totalMale / breakdownSum) * 100)
+      : 0;
+  const femalePct = breakdownSum > 0 ? 100 - malePct : 0;
 
   const donutData: DemographicDonutSlice[] = [
     { name: 'Males', value: demographics?.totalMale ?? 0, color: '#7aaeb0' },
@@ -372,6 +376,7 @@ export function Dashboard(): JSX.Element {
                 }
               }}
               highlightPulse={livePulse}
+              upIsGood={false}
             />
             <MetricCard
               label="Today's Footfall"
@@ -384,6 +389,7 @@ export function Dashboard(): JSX.Element {
                   void loadFootfall(selectedSite);
                 }
               }}
+              upIsGood
             />
             <MetricCard
               label="Avg Dwell Time"
@@ -396,6 +402,7 @@ export function Dashboard(): JSX.Element {
                   void loadDwell(selectedSite);
                 }
               }}
+              upIsGood
             />
           </div>
         </section>
@@ -520,7 +527,9 @@ export function Dashboard(): JSX.Element {
                 </ResponsiveContainer>
                 <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
                   <span className="text-[11px] text-slate-500">Total Crowd</span>
-                  <span className="text-base font-semibold text-slate-900">100%</span>
+                  <span className="text-base font-semibold text-slate-900">
+                    {formatCount(totalCrowd)}
+                  </span>
                 </div>
               </div>
 

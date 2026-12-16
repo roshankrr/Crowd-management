@@ -178,10 +178,16 @@ export async function fetchDemographics(
     }
   }
 
+  const total =
+    isRecord(data) && typeof data.total === 'number' && Number.isFinite(data.total)
+      ? data.total
+      : undefined;
+
   return {
     buckets,
     totalMale,
     totalFemale,
+    total,
   };
 }
 

@@ -8,6 +8,7 @@ export interface MetricCardProps {
   error: string | null;
   onRetry: () => void;
   highlightPulse?: boolean;
+  upIsGood?: boolean;
 }
 
 export function MetricCard({
@@ -18,6 +19,7 @@ export function MetricCard({
   error,
   onRetry,
   highlightPulse = false,
+  upIsGood = true,
 }: MetricCardProps): JSX.Element {
   if (isLoading) {
     return (
@@ -46,7 +48,21 @@ export function MetricCard({
   }
 
   const isDown = delta?.direction === 'down';
-  const trendColor = isDown ? '#ef4444' : '#0d9488';
+  const isFlat = delta?.direction === 'flat';
+  const isPositiveOutcome = isFlat
+    ? null
+    : upIsGood
+      ? delta?.direction === 'up'
+      : delta?.direction === 'down';
+
+  const trendColor =
+    isPositiveOutcome === null ? '#64748b' : isPositiveOutcome ? '#16a34a' : '#dc2626';
+  const textColorClass =
+    isPositiveOutcome === null
+      ? 'text-slate-500'
+      : isPositiveOutcome
+        ? 'text-emerald-600'
+        : 'text-red-600';
 
   return (
     <div
@@ -85,7 +101,7 @@ export function MetricCard({
               />
             )}
           </svg>
-          <p className="text-xs text-slate-500">{delta.label}</p>
+          <p className={`text-xs font-medium ${textColorClass}`}>{delta.label}</p>
         </div>
       ) : null}
     </div>
